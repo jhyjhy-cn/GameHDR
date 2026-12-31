@@ -1,0 +1,9 @@
+*.exe
+*.obj
+*.pdb
+*.lnk
+*.bak
+GameHDR.ini
+status.txt
+test/
+.vs/
