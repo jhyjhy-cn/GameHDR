@@ -5,18 +5,27 @@
 #include <stdio.h>
 #include <wchar.h>
 
-static bool game(const wchar_t* name,DWORD pid) {
-  if(!_wcsicmp(name,L"TslGame.exe") || !_wcsicmp(name,L"YuanShen.exe")) return true;
-  if(_wcsicmp(name,L"GameApp.exe")) return false;
-  HANDLE h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
-  if(!h) return GetLastError()==ERROR_ACCESS_DENIED;
-  wchar_t path[32768];
-  DWORD n=_countof(path);
-  bool ok=QueryFullProcessImageName(h,0,path,&n)!=0;
-  CloseHandle(h);
-  if(!ok) return true;
-  const wchar_t* tails[]={L"\\QQ飞车\\Releasephysx27\\GameApp.exe",L"\\QQ飞车\\Releasephysx27_64\\GameApp.exe"};
-  for(auto s:tails) if(n>=wcslen(s) && !_wcsicmp(path+n-wcslen(s),s)) return true;
+static wchar_t iniPath[MAX_PATH];
+static wchar_t games[4096];
+
+// 每次扫描前刷新名单，前台窗口回调复用最近一次的结果。
+static bool loadGames() {
+  DWORD n=GetPrivateProfileSectionW(L"Games",games,_countof(games),iniPath);
+  if(n==_countof(games)-2) return false;
+  if(!n) games[0]=0;
+  for(auto entry=games;*entry;entry+=wcslen(entry)+1){
+    auto eq=wcschr(entry,L'=');
+    if(!eq || eq==entry || (wcscmp(eq+1,L"1") && wcscmp(eq+1,L"0"))) return false;
+  }
+  return true;
+}
+
+static bool game(const wchar_t* name) {
+  if(!games[0]) return !_wcsicmp(name,L"TslGame.exe");
+  for(auto entry=games;*entry;entry+=wcslen(entry)+1){
+    auto eq=wcschr(entry,L'=');
+    if(eq && eq[1]==L'1' && CompareStringOrdinal(entry,int(eq-entry),name,-1,TRUE)==CSTR_EQUAL) return true;
+  }
   return false;
 }
 
@@ -28,7 +37,7 @@ static int scan(HANDLE& watch) {
   e.dwSize=sizeof(e);
   int result=-1;
   for(BOOL more=Process32First(snap,&e);more;more=Process32Next(snap,&e)){
-    if(!game(e.szExeFile,e.th32ProcessID)) continue;
+    if(!game(e.szExeFile)) continue;
     watch=OpenProcess(SYNCHRONIZE,FALSE,e.th32ProcessID);
     result=1;
     break;
@@ -85,7 +94,7 @@ static void CALLBACK foreground(HWINEVENTHOOK,DWORD,HWND window,LONG,LONG,DWORD,
   DWORD n=_countof(path);
   if(QueryFullProcessImageName(h,0,path,&n)){
     auto name=wcsrchr(path,L'\\');
-    changed=game(name?name+1:path,pid);
+    changed=game(name?name+1:path);
   } else changed=true;
   CloseHandle(h);
 }
@@ -100,9 +109,11 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
   size_t room=MAX_PATH-(base+1-file);
   if(room<12) return 2;
   wcscpy_s(base+1,room,L"GameHDR.ini");
+  wcscpy_s(iniPath,file);
   GetPrivateProfileStringW(L"Display",L"Name",L"P2710V",monitor,_countof(monitor),file);
   wcscpy_s(base+1,room,L"status.txt");
   if(*args){
+    if(!loadGames()){ puts("Error=13"); return ERROR_INVALID_DATA; }
     HANDLE h=nullptr;
     int p=scan(h);
     if(h) CloseHandle(h);
@@ -117,9 +128,11 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
   bool startup=true;
   for(;;){
     HANDLE watch=nullptr;
-    int p=scan(watch);
+    bool valid=loadGames();
+    if(!valid) games[0]=0;
+    int p=valid?scan(watch):-1;
     playingNow=p==1;
-    LONG err=p<0?ERROR_RETRY:display(p,state);
+    LONG err=!valid?ERROR_INVALID_DATA:p<0?ERROR_RETRY:display(p,state);
     if(err) sprintf_s(state,"Playing=%d Error=%ld",p,err);
     if(strcmp(last,state)){
       SYSTEMTIME t;
